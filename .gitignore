@@ -3,3 +3,8 @@
 /local.properties
 /**/build/
 *.iml
+
+*.p12
+*.jks
+*.keystore
+*.dpapi

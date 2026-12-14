@@ -1,14 +1,23 @@
 name: AR Art
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: ar-art-release
+  cancel-in-progress: false
 permissions:
   contents: write
 jobs:
-  debug:
+  release:
+    if: github.ref == 'refs/heads/main'
+    env:
+      AR_VERSION_CODE: ${{ github.run_number }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -17,18 +26,36 @@ jobs:
           javac -encoding UTF-8 -d build/tests app/src/main/java/ru/eutonics/arart/WallGeometry.java tests/WallGeometryTest.java
           java -cp build/tests WallGeometryTest
       - name: Lint и сборка APK
-        run: bash gradlew --no-daemon :app:lint :app:assembleDebug
+        run: bash gradlew --no-daemon :app:lint :app:assembleRelease
       - name: Результаты lint
         if: always()
         run: cat app/build/reports/lint-results-debug.txt
-      - name: Сохранить APK и отчёт в приватном релизе
-        if: github.ref == 'refs/heads/main'
+      - name: Подписать и проверить сертификат
+        env:
+          AR_STORE_BASE64: ${{ secrets.AR_STORE_BASE64 }}
+          AR_STORE_PASSWORD: ${{ secrets.AR_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          store="$RUNNER_TEMP/ar-art.p12"
+          trap 'rm -f "$store"' EXIT
+          printf '%s' "$AR_STORE_BASE64" | base64 -d > "$store"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" sign --ks "$store" --ks-key-alias ar-art --ks-pass env:AR_STORE_PASSWORD \
+            --out AR-Art.apk app/build/outputs/apk/release/app-release-unsigned.apk
+          "$tools/apksigner" verify --print-certs AR-Art.apk | tee certificate.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 1549ba10f443233d1691c18385c19bfecca64dd24d0bf8b60cd9857700bbac70' certificate.txt
+          "$tools/aapt" dump badging AR-Art.apk > badging.txt
+          grep -F "package: name='ru.eutonics.arart' versionCode='$AR_VERSION_CODE'" badging.txt
+          sha=$(sha256sum AR-Art.apk | cut -d' ' -f1)
+          jq -n --argjson versionCode "$AR_VERSION_CODE" --arg sha256 "$sha" \
+            --arg apkUrl "https://raw.githubusercontent.com/DDmsngr/AR-Art-releases/v$AR_VERSION_CODE/AR-Art.apk" \
+            '{versionCode:$versionCode,apkUrl:$apkUrl,sha256:$sha256}' > manifest.json
+      - name: Сохранить подписанный APK в приватном релизе
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk AR-Art-debug.apk
-          sha256sum AR-Art-debug.apk
-          gh release create "debug-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT" \
-            --target "$GITHUB_SHA" --prerelease --title "AR Art · сборка $GITHUB_RUN_NUMBER" \
-            --notes "Отладочная сборка для проверки на телефоне. Коммит $GITHUB_SHA" \
-            AR-Art-debug.apk app/build/reports/lint-results-debug.{txt,html}
+          gh release create "build-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT" \
+            --target "$GITHUB_SHA" --title "AR Art · сборка $GITHUB_RUN_NUMBER" \
+            --notes "Подписанная версия для Android. Коммит $GITHUB_SHA" \
+            AR-Art.apk manifest.json certificate.txt app/build/reports/lint-results-debug.{txt,html}

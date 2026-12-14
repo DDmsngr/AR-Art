@@ -52,6 +52,7 @@ public final class MainActivity extends Activity {
     private WallRenderer renderer;
     private Session session;
     private TextView status, dimensions, imageName;
+    private AppUpdate updates;
     private Button capture;
     private View target;
     private final GradientDrawable ring=new GradientDrawable();
@@ -131,7 +132,15 @@ public final class MainActivity extends Activity {
         imageName.setSingleLine(true);
         dimensions=label(formatSize(),24,CREAM);
         dimensions.setTypeface(Typeface.create("serif",Typeface.NORMAL));
-        controls.addView(imageName);
+        LinearLayout info=new LinearLayout(this);
+        info.setGravity(Gravity.CENTER_VERTICAL);
+        info.addView(imageName,new LinearLayout.LayoutParams(0,-2,1));
+        TextView version=label("",13,GOLD);
+        version.setGravity(Gravity.CENTER);
+        version.setPadding(dp(8),0,dp(8),0);
+        info.addView(version,new LinearLayout.LayoutParams(-2,dp(40)));
+        controls.addView(info);
+        updates=new AppUpdate(this,version);
         controls.addView(dimensions);
 
         LinearLayout row1=new LinearLayout(this);
@@ -161,6 +170,7 @@ public final class MainActivity extends Activity {
     @Override public void onResume() {
         super.onResume();
         foreground=true;
+        updates.resume();
         startAr(false);
     }
 
@@ -237,6 +247,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         closeSession();
+        updates.close();
         worker.shutdown();
         super.onDestroy();
     }
