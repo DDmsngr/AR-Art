@@ -82,7 +82,25 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
     private Bitmap uploadedArtwork;
     private String previousStatus = "";
     private boolean previousPlaced;
+    private final WallGeometry.WallSamples samples=new WallGeometry.WallSamples();
+    private float[] measuring;
+    private long deadline, nextMeasurement, nextDistance;
+    private String anchorHint="";
     private long failedTapUntil;
+
+    private void clearMeasurements(){
+        samples.clear();
+        measuring=null;
+        planeCheckAt=nextMeasurement=nextDistance=0;
+    }
+
+    private static float distance(Pose a,Pose b){
+        return (float)Math.hypot(Math.hypot(a.tx()-b.tx(),a.ty()-b.ty()),a.tz()-b.tz());
+    }
+
+    private static String meters(float value){
+        return String.format(java.util.Locale.forLanguageTag("ru"),"≈ %.1f м",value);
+    }
     private long planeCheckAt;
     private boolean depthEnabled;
     private boolean failed;
@@ -99,7 +117,8 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
         pendingTap.set(null);
         previousStatus = "";
         hasPlacedArtwork = false;
-        planeCheckAt = failedTapUntil = 0;
+        clearMeasurements();
+        failedTapUntil=0;
         if (cameraProgram != 0 && artProgram != 0) failed = false;
         session = s;
     }
@@ -133,6 +152,7 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
     }
 
     @Override public void onSurfaceChanged(GL10 unused, int w, int h) {
+        clearMeasurements();
         width = w; height = h;
         geometryDirty = true;
         GLES20.glViewport(0,0,w,h);
@@ -165,12 +185,14 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
             drawCamera(frame);
             if (pendingReset.getAndSet(false)) {
                 releaseAnchor();
+                clearMeasurements();
                 failedTapUntil = 0;
             }
             Camera camera = frame.getCamera();
             if (camera.getTrackingState() != TrackingState.TRACKING) {
                 pendingTap.set(null);
                 hasPlacedArtwork = false;
+                clearMeasurements();
                 String hint=switch(camera.getTrackingFailureReason()){
                     case INSUFFICIENT_LIGHT -> "Слишком темно. Включите свет";
                     case EXCESSIVE_MOTION -> "Двигайте телефон медленнее";
@@ -182,7 +204,23 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
             }
 
             float[] tap = pendingTap.getAndSet(null);
-            if (tap != null && artwork != null) place(frame,tap);
+            long now=SystemClock.uptimeMillis();
+            if(tap!=null && artwork!=null){
+                measuring=tap;
+                deadline=now+1700;
+                nextMeasurement=failedTapUntil=0;
+            }
+            if(measuring!=null && now>=nextMeasurement){
+                nextMeasurement=now+100;
+                Target result=findTarget(frame,measuring[0],measuring[1],false);
+                if(result!=null){
+                    measuring=null;
+                    place(result);
+                } else if(now>=deadline){
+                    measuring=null;
+                    failedTapUntil=now+1600;
+                }
+            }
             if (anchor != null && anchor.getTrackingState() == TrackingState.TRACKING) {
                 camera.getViewMatrix(view,0);
                 camera.getProjectionMatrix(projection,0,.03f,50f);
@@ -191,22 +229,25 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
                 if (anchor != null && anchor.getTrackingState() == TrackingState.STOPPED) releaseAnchor();
                 hasPlacedArtwork = false;
             }
-            long now = SystemClock.uptimeMillis();
-            if (now < failedTapUntil) {
-                report("В этой точке стена пока не найдена. Подвигайте камеру и повторите.",hasPlacedArtwork);
+            if(measuring!=null){
+                report("Уточняю расстояние. Удерживайте телефон неподвижно",hasPlacedArtwork);
+            } else if (now < failedTapUntil) {
+                report("Нет устойчивого замера. Попробуйте ещё раз",hasPlacedArtwork);
             } else if (hasPlacedArtwork) {
-                report("Картина закреплена • Коснитесь другого места, чтобы переместить",true);
-            } else if (anchor != null) {
-                report("Вернитесь к месту установки и медленно подвигайте телефон",false);
+                if(now>=nextDistance){
+                    nextDistance=now+400;
+                    anchorHint=meters(distance(camera.getPose(),anchor.getPose()))+" до картины • Коснитесь стены для перемещения";
+                }
+                report(anchorHint,true);
             } else {
                 if (now >= planeCheckAt) {
-                    planeCheckAt=now+150;
+                    planeCheckAt=now+125;
                     Target target=findTarget(frame,width*.5f,height*.5f,true);
                     if(target!=null){
-                        report(target.plane()!=null ? "Стена найдена • Коснитесь зелёного круга"
-                                : "Стена найдена по глубине • Коснитесь зелёного круга",false,true);
+                        Pose hit=target.plane()!=null?target.plane().getHitPose():target.pose();
+                        report(meters(distance(camera.getPose(),hit))+" до стены • Коснитесь зелёного круга",false,true);
                     } else {
-                        report(guidance,false,false);
+                        report(anchor!=null?"Якорь потерян из виду. Вернитесь или выберите новое место":guidance,false,false);
                     }
                 }
             }
@@ -243,13 +284,26 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
         guidance="Ищу стену. Плавно шагните в сторону";
         Pose pose=null;
         float[] points=EMPTY;
-        if(depthEnabled && (preview || plane==null)){
+        if(depthEnabled && plane==null){
             try(Image image=frame.acquireDepthImage16Bits()){
                 DepthMap map=new DepthMap(image,frame.getCamera(),cameraUv,(float)width/height);
                 pose=map.wall(x/width,y/height);
                 if(preview)points=map.markers();
-                guidance=points.length>0 ? "Коснитесь бирюзовой точки на стене"
-                        : "Глубина получена. Наведите круг на ровную стену с расстояния 1–3 м";
+                guidance=points.length>0 ? "Наведите круг на бирюзовые точки"
+                        : "Ищу ровную стену. Держитесь на расстоянии 1–3 м";
+                if(pose!=null){
+                    Pose eye=frame.getCamera().getPose();
+                    float range=distance(eye,pose);
+                    float[] stable=samples.add(image.getTimestamp(),pose.getTranslation(),pose.getYAxis(),eye.getTranslation());
+                    if(stable==null){
+                        guidance=range>3.5f ? "Стена слишком далеко. Подойдите ближе"
+                                : range<.45f ? "Слишком близко. Отойдите от стены"
+                                : "Уточняю расстояние. Задержите круг на стене";
+                        pose=null;
+                    }else{
+                        pose=DepthMap.wallPose(new float[]{stable[0],stable[1],stable[2]},stable[3],stable[4]);
+                    }
+                }
             }catch(NotYetAvailableException e){
                 guidance="Пока нет глубины. Сместите телефон на полметра вбок";
             }
@@ -258,21 +312,19 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
         return plane==null && pose==null ? null : new Target(plane,pose);
     }
 
-    private void place(Frame frame,float[] tap) {
-        Target target=findTarget(frame,tap[0],tap[1],false);
-        if(target!=null){
+    private void place(Target target) {
             try {
                 Anchor next=target.plane()!=null ? target.plane().createAnchor() : session.createAnchor(target.pose());
                 releaseAnchor();
                 anchor=next;
-                Log.i(TAG,target.plane()!=null?"Anchor: plane":"Anchor: depth map");
+                clearMeasurements();
+                Log.i(TAG,target.plane()!=null?"Anchor: plane":"Anchor: filtered depth map");
                 failedTapUntil=0;
                 return;
             } catch (com.google.ar.core.exceptions.NotTrackingException |
                      com.google.ar.core.exceptions.ResourceExhaustedException e) {
                 Log.w(TAG,"Anchor unavailable",e);
             }
-        }
         failedTapUntil=SystemClock.uptimeMillis()+1400;
     }
 

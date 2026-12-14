@@ -15,6 +15,62 @@ public final class WallGeometry {
                 (1-2*v+projection[9])*z/projection[5],-z};
     }
 
+    public static int medianDepth(int[] depths,int count) {
+        if(count<5)return 0;
+        java.util.Arrays.sort(depths,0,count);
+        int middle=depths[count/2];
+        int agree=0;
+        for(int i=0;i<count;i++)if(Math.abs(depths[i]-middle)<=60)agree++;
+        return agree>=5?middle:0;
+    }
+
+    // Compare planes in world coordinates. Intersect the current ray with the
+    // averaged plane, so moving sideways does not drag the target behind the reticle.
+    public static final class WallSamples {
+        private record Sample(long time,float[] point,float[] normal) {}
+        private final Sample[] history=new Sample[6];
+        private int index;
+        private long last=-1;
+
+        public void clear(){
+            java.util.Arrays.fill(history,null);
+            last=-1;
+            index=0;
+        }
+
+        public float[] add(long time,float[] point,float[] normal,float[] eye){
+            if(time<last)clear();
+            if(time!=last){
+                history[index]=new Sample(time,point,normal);
+                index=(index+1)%history.length;
+                last=time;
+            }
+            float dx=point[0]-eye[0],dy=point[1]-eye[1],dz=point[2]-eye[2];
+            float distance=(float)Math.sqrt(dx*dx+dy*dy+dz*dz);
+            if(!(distance>=.45f && distance<=3.5f))return null;
+            float total=0,nx=0,nz=0;
+            int count=0;
+            long oldest=time;
+            for(Sample s:history){
+                if(s==null || time-s.time>950_000_000L)continue;
+                float x=s.normal[0],z=s.normal[2];
+                if(x*normal[0]+z*normal[2]<.978f)continue;
+                float denom=x*dx+z*dz;
+                if(denom>-.4f*distance)continue;
+                float scale=(x*(s.point[0]-eye[0])+z*(s.point[2]-eye[2]))/denom;
+                if(Math.abs(scale-1)*distance>.08f)continue;
+                total+=scale;
+                nx+=x;
+                nz+=z;
+                count++;
+                oldest=Math.min(oldest,s.time);
+            }
+            if(count<4 || time-oldest<250_000_000L)return null;
+            float scale=total/count,len=(float)Math.hypot(nx,nz);
+            return new float[]{eye[0]+dx*scale,eye[1]+dy*scale,eye[2]+dz*scale,nx/len,nz/len};
+        }
+    }
+
     // Estimate a wall from four depth samples in world space. Keep the canvas upright.
     public static float[] wallNormal(float[] center, float[] left, float[] right,
                                      float[] top, float[] bottom, float[] eye) {

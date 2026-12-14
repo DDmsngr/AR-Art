@@ -53,6 +53,22 @@ public class WallGeometryTest {
         if(WallGeometry.unproject(.5f,.5f,0,projection)!=null ||
            WallGeometry.unproject(.5f,.5f,65535,projection)!=null)
             throw new AssertionError("Invalid depth");
-        System.out.println("Wall geometry: 4 orientations, dimensions, orthogonality and size validation, UV, crop and depth normals and unprojection PASS");
+        near(WallGeometry.medianDepth(new int[]{1020,999,4100,1000,995,1010,6000},7),1010);
+        near(WallGeometry.medianDepth(new int[]{700,710,1500,1520,1530},5),0);
+        WallGeometry.WallSamples window=new WallGeometry.WallSamples();
+        float[] normal={0,0,1};
+        for(int i=0;i<5;i++){
+            if(window.add(0,c,normal,eye)!=null)throw new AssertionError("Repeated frame accepted");
+        }
+        window.add(100000000,new float[]{0,0,-2.02f},normal,eye);
+        window.add(200000000,new float[]{0,0,-1.98f},normal,eye);
+        if(window.add(300000000,new float[]{0,0,-3},normal,eye)!=null)
+            throw new AssertionError("Outlier accepted");
+        float[] stable=window.add(400000000,new float[]{.4f,0,-2},normal,new float[]{.4f,0,.2f});
+        near(stable[0],.4f);near(stable[2],-2);near(stable[4],1);
+        if(window.add(2000000000L,c,normal,eye)!=null)throw new AssertionError("Old samples reused");
+        window.clear();
+        if(window.add(0,c,normal,eye)!=null)throw new AssertionError("Reset failed");
+        System.out.println("Wall geometry: 4 orientations, dimensions, orthogonality and size validation, UV, crop and depth normals unprojection and temporal filtering PASS");
     }
 }

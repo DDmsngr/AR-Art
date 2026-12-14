@@ -15,6 +15,7 @@ final class DepthMap {
     private final Pose camera;
     private final FloatBuffer uv;
     private final float dy;
+    private final int[] samples=new int[9];
 
     DepthMap(Image image, Camera arCamera, FloatBuffer uv,float aspect){
         this.uv=uv;
@@ -35,8 +36,14 @@ final class DepthMap {
         float x=uv.get(4)+u*(uv.get(6)-uv.get(4))+v*(uv.get(0)-uv.get(4));
         float y=uv.get(5)+u*(uv.get(7)-uv.get(5))+v*(uv.get(1)-uv.get(5));
         if(x<0 || x>=1 || y<0 || y>=1)return null;
-        int offset=(int)(y*height)*rowStride+(int)(x*width)*pixelStride;
-        int mm=pixels.getShort(offset)&0xffff;
+        int px=(int)(x*width),py=(int)(y*height),count=0;
+        for(int j=Math.max(0,py-1);j<=Math.min(height-1,py+1);j++){
+            for(int i=Math.max(0,px-1);i<=Math.min(width-1,px+1);i++){
+                int depth=pixels.getShort(j*rowStride+i*pixelStride)&0xffff;
+                if(depth>=300 && depth<=6000)samples[count++]=depth;
+            }
+        }
+        int mm=WallGeometry.medianDepth(samples,count);
         float[] local=WallGeometry.unproject(u,v,mm,projection);
         return local==null?null:camera.transformPoint(local);
     }
@@ -48,7 +55,11 @@ final class DepthMap {
         if(l==null || r==null || t==null || b==null)return null;
         float[] n=WallGeometry.wallNormal(c,l,r,t,b,eye);
         if(n==null)return null;
-        double half=Math.atan2(n[0],n[2])*.5;
+        return wallPose(c,n[0],n[2]);
+    }
+
+    static Pose wallPose(float[] c,float nx,float nz){
+        double half=Math.atan2(nx,nz)*.5;
         return new Pose(c,new float[]{0,(float)Math.sin(half),0,(float)Math.cos(half)})
                 .compose(Pose.makeRotation(.70710677f,0,0,.70710677f));
     }
