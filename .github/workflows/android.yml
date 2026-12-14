@@ -1,7 +1,7 @@
 name: AR Art
 on: [push, workflow_dispatch]
 permissions:
-  contents: read
+  contents: write
 jobs:
   debug:
     runs-on: ubuntu-latest
@@ -12,20 +12,23 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
       - name: Проверка геометрии
         run: |
           javac -encoding UTF-8 -d build/tests app/src/main/java/ru/eutonics/arart/WallGeometry.java tests/WallGeometryTest.java
           java -cp build/tests WallGeometryTest
       - name: Lint и сборка APK
         run: bash gradlew --no-daemon :app:lint :app:assembleDebug
-      - uses: actions/upload-artifact@v4
+      - name: Результаты lint
         if: always()
-        with:
-          name: lint
-          path: app/build/reports/lint-results-*
-      - uses: actions/upload-artifact@v4
-        with:
-          name: AR-Art-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+        run: cat app/build/reports/lint-results-debug.txt
+      - name: Сохранить APK и отчёт в приватном релизе
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk AR-Art-debug.apk
+          sha256sum AR-Art-debug.apk
+          gh release create "debug-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT" \
+            --target "$GITHUB_SHA" --prerelease --title "AR Art · сборка $GITHUB_RUN_NUMBER" \
+            --notes "Отладочная сборка для проверки на телефоне. Коммит $GITHUB_SHA" \
+            AR-Art-debug.apk app/build/reports/lint-results-debug.{txt,html}

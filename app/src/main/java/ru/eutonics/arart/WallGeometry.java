@@ -7,6 +7,17 @@ public final class WallGeometry {
         return Float.isFinite(cm) && cm >= 5f && cm <= 350f;
     }
 
+    // Center crop without stretching. The bitmap starts at the top left.
+    public static void textureUv(int pixelsWide, int pixelsHigh, float w, float h, float[] uv) {
+        float ratio = (w * pixelsHigh) / (h * pixelsWide);
+        float x = .5f * (1f - Math.min(1f, ratio));
+        float y = .5f * (1f - Math.min(1f, 1f / ratio));
+        uv[0] = x;     uv[1] = 1-y;
+        uv[2] = 1-x;   uv[3] = 1-y;
+        uv[4] = x;     uv[5] = y;
+        uv[6] = 1-x;   uv[7] = y;
+    }
+
     /** Column-major matrix from an XY quad [-0.5,+0.5] to a vertically aligned wall. */
     public static boolean model(float[] normal, float[] position, float widthCm,
                                 float heightCm, float[] out) {

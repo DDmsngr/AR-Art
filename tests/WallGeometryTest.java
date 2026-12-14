@@ -1,7 +1,7 @@
 import ru.eutonics.arart.WallGeometry;
 public class WallGeometryTest {
     private static void near(float actual,float expected) {
-        if(Math.abs(actual-expected)>1e-5) throw new AssertionError(actual+" != "+expected);
+        if(!Float.isFinite(actual)||Math.abs(actual-expected)>1e-5) throw new AssertionError(actual+" != "+expected);
     }
     private static void validate(float[] n) {
         float[] m = new float[16];
@@ -25,6 +25,20 @@ public class WallGeometryTest {
         float[] m=new float[16];
         if(WallGeometry.model(new float[]{0,1,0},new float[3],60,80,m)) throw new AssertionError("Floor accepted");
         if(WallGeometry.validCm(0)||WallGeometry.validCm(Float.NaN)||WallGeometry.validCm(351)) throw new AssertionError("Invalid size accepted");
-        System.out.println("Wall geometry: 4 orientations, dimensions, orthogonality and size validation PASS");
+        if(!WallGeometry.model(new float[]{0,0,2},new float[]{1,2,3},5,350,m))
+            throw new AssertionError("Boundary size rejected");
+        near(m[0],.05f); near(m[5],3.5f);
+        near(m[12],1); near(m[13],2); near(m[14],3.006f); near(m[15],1);
+        if(WallGeometry.model(new float[3],new float[3],60,40,m))
+            throw new AssertionError("Zero normal accepted");
+        float[] uv = new float[8];
+        WallGeometry.textureUv(400,600,40,60,uv);
+        float[] full = {0,1,1,1,0,0,1,0};
+        for(int i=0;i<8;i++) near(uv[i],full[i]);
+        WallGeometry.textureUv(800,400,40,40,uv);
+        near(uv[0],.25f); near(uv[2],.75f); near(uv[1],1); near(uv[5],0);
+        WallGeometry.textureUv(400,800,40,40,uv);
+        near(uv[1],.75f); near(uv[5],.25f); near(uv[0],0); near(uv[2],1);
+        System.out.println("Wall geometry: 4 orientations, dimensions, orthogonality and size validation, UV and crop PASS");
     }
 }

@@ -8,7 +8,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
-import android.graphics.Color;
+import android.graphics.ColorSpace;
 import android.graphics.ImageDecoder;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -54,7 +54,8 @@ public final class MainActivity extends Activity {
     private TextView status, dimensions, imageName;
     private Button capture;
     private boolean foreground, running, installAsked, permissionAsked;
-    private boolean saving;
+    private boolean saving, importing;
+    private Button choose, size;
     private float widthCm=60,heightCm=40;
     private String selectedName="Пробная картина";
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -69,26 +70,14 @@ public final class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(INK);
 
-        LinearLayout header=new LinearLayout(this);
-        header.setOrientation(LinearLayout.VERTICAL);
-        header.setPadding(dp(20),dp(10),dp(20),dp(10));
-        TextView eyebrow=label("E U T O N I C S   /   A R   L A B",10,GOLD);
-        eyebrow.setLetterSpacing(.08f);
-        TextView title=label("AR Art",30,CREAM);
-        title.setTypeface(Typeface.create("serif",Typeface.NORMAL));
-        header.addView(eyebrow);
-        header.addView(title);
-        root.addView(header,new LinearLayout.LayoutParams(-1,-2));
-
         FrameLayout cameraFrame=new FrameLayout(this);
         gl=new GLSurfaceView(this);
         gl.setEGLContextClientVersion(2);
         gl.setEGLConfigChooser(8,8,8,8,16,0);
         gl.setPreserveEGLContextOnPause(true);
-        renderer=new WallRenderer((s,placed)->main.post(()->renderStatus(s,placed)),
+        renderer=new WallRenderer((s,placed)->main.post(()->{if(running)renderStatus(s,placed);}),
             ()->getWindowManager().getDefaultDisplay().getRotation());
-        renderer.setArtwork(demoArt());
-        renderer.setSize(widthCm,heightCm);
+        renderer.setArtwork(demoArt(),widthCm,heightCm);
         gl.setRenderer(renderer);
         gl.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);
         gl.setContentDescription("Камера AR. Коснитесь стены для установки или перемещения картины.");
@@ -100,7 +89,7 @@ public final class MainActivity extends Activity {
                 }
                 if(event.getAction()==MotionEvent.ACTION_UP){
                     if(Math.hypot(event.getX()-downX,event.getY()-downY)<dp(20)) {
-                        renderer.tap(event.getX(),event.getY());
+                        if(running)renderer.tap(event.getX(),event.getY());
                         v.performClick();
                     }
                     return true;
@@ -132,9 +121,9 @@ public final class MainActivity extends Activity {
 
         LinearLayout row1=new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
-        Button choose=button("Выбрать фото",true);
+        choose=button("Выбрать фото",true);
         choose.setOnClickListener(v->chooseImage());
-        Button size=button("Размер, см",false);
+        size=button("Размер, см",false);
         size.setOnClickListener(v->editSize());
         addWeighted(row1,choose);addWeighted(row1,size);
         controls.addView(row1);
@@ -144,14 +133,11 @@ public final class MainActivity extends Activity {
         reset.setOnClickListener(v->{renderer.reset();capture.setEnabled(false);});
         capture=button("Сохранить кадр",false);
         capture.setEnabled(false);
+        capture.setAlpha(.5f);
         capture.setOnClickListener(v->screenshot());
         addWeighted(row2,reset);addWeighted(row2,capture);
         controls.addView(row2);
 
-        TextView foot=label("ПРОТОТИП  •  МАСШТАБ ОЦЕНОЧНЫЙ  •  БЕЗ ОБЛАКА",9,MUTED);
-        foot.setGravity(Gravity.CENTER);
-        foot.setPadding(0,dp(9),0,0);
-        controls.addView(foot);
         root.addView(controls,new LinearLayout.LayoutParams(-1,-2));
         setContentView(root);
         ArCoreApk.getInstance().checkAvailability(this);
@@ -167,7 +153,10 @@ public final class MainActivity extends Activity {
         if(!foreground || running || isFinishing())return;
         if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED) {
             renderStatus("Разрешите доступ к камере для AR. Нажмите здесь, чтобы повторить.",false);
-            if(!permissionAsked || retry) {
+            if(retry && permissionAsked && !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) {
+                startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:"+getPackageName())));
+            } else if(!permissionAsked || retry) {
                 permissionAsked=true;
                 requestPermissions(new String[]{Manifest.permission.CAMERA},CAMERA_REQUEST);
             }
@@ -198,9 +187,7 @@ public final class MainActivity extends Activity {
             android.util.Log.e("ARArt","Cannot start AR",e);
             renderStatus("Не удалось запустить AR. Проверьте Google Play Services for AR и доступ к камере. Нажмите здесь для повтора.",false);
             if(session!=null && !running) {
-                session.close();
-                session=null;
-                renderer.setSession(null);
+                closeSession();
             }
         }
     }
@@ -208,34 +195,39 @@ public final class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] results){
         super.onRequestPermissionsResult(requestCode,permissions,results);
         if(requestCode==CAMERA_REQUEST && results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED)startAr(false);
-        else if(requestCode==CAMERA_REQUEST) renderStatus("Камера запрещена. Разрешите её в настройках Android.",false);
+        else if(requestCode==CAMERA_REQUEST) renderStatus("Нажмите здесь, чтобы разрешить доступ к камере.",false);
     }
 
     @Override protected void onPause() {
         foreground=false;
+        gl.onPause();
         if(running) {
-            gl.onPause(); // Stop GL before pausing Session.
             session.pause();
             running=false;
         }
         super.onPause();
     }
 
-    @Override protected void onDestroy() {
+    private void closeSession() {
         if(session!=null){
             renderer.releaseAnchor();
             renderer.setSession(null);
-            session.close();
+            worker.execute(session::close);
             session=null;
         }
-        worker.shutdownNow();
+    }
+
+    @Override protected void onDestroy() {
+        closeSession();
+        worker.shutdown();
         super.onDestroy();
     }
 
     private void renderStatus(String message,boolean placed) {
         if(isDestroyed())return;
         status.setText(message);
-        capture.setEnabled(placed&&!saving);
+        capture.setEnabled(placed&&!saving&&!importing);
+        capture.setAlpha(capture.isEnabled()?1f:.5f);
     }
 
     private void chooseImage(){
@@ -249,34 +241,57 @@ public final class MainActivity extends Activity {
         super.onActivityResult(requestCode,resultCode,data);
         if(requestCode!=PICK_IMAGE||resultCode!=RESULT_OK||data==null||data.getData()==null)return;
         Uri uri=data.getData();
+        importing=true;
+        choose.setEnabled(false);
+        size.setEnabled(false);
+        capture.setEnabled(false);
         imageName.setText("Загрузка фото…");
         worker.execute(()->{
             try {
                 Bitmap b=ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(),uri),(decoder,info,source)->{
                     decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                    decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB));
                     android.util.Size s=info.getSize();
                     float f=Math.min(1f,2048f/Math.max(s.getWidth(),s.getHeight()));
                     decoder.setTargetSize(Math.max(1,Math.round(s.getWidth()*f)),Math.max(1,Math.round(s.getHeight()*f)));
                 });
                 main.post(()->{
-                    if(isDestroyed())return;
-                    renderer.setArtwork(b);
+                    if(isDestroyed()){b.recycle();return;}
                     float ratio=(float)b.getHeight()/b.getWidth();
                     // Preserve aspect ratio while keeping each dimension in supported bounds where possible.
                     float w=60f, h=w*ratio;
                     if(h>350){h=350;w=h/ratio;}
                     if(h<5){h=5;w=h/ratio;}
-                    if(w<5||w>350){w=60;h=40;}
+                    if(!WallGeometry.validCm(w)||!WallGeometry.validCm(h)){
+                        b.recycle();
+                        finishImport();
+                        toast("Слишком вытянутое фото. Обрежьте его в галерее.");
+                        return;
+                    }
                     widthCm=w;heightCm=h;
-                    renderer.setSize(widthCm,heightCm);
+                    renderer.setArtwork(b,widthCm,heightCm);
                     selectedName="Фото из галереи";
-                    imageName.setText(selectedName);dimensions.setText(formatSize());
+                    finishImport();
                 });
             }catch(Exception e){
                 android.util.Log.e("ARArt","Image decode failed",e);
-                main.post(()->{if(!isDestroyed()){imageName.setText(selectedName);toast("Не удалось открыть изображение");}});
+                main.post(()->{if(!isDestroyed()){finishImport();toast("Не удалось открыть изображение");}});
             }
         });
+    }
+
+    private void finishImport(){
+        importing=false;
+        choose.setEnabled(true);
+        size.setEnabled(true);
+        imageName.setText(selectedName);
+        dimensions.setText(formatSize());
+        updateCapture();
+    }
+
+    private void updateCapture(){
+        capture.setEnabled(running && renderer.isPlaced() && !saving && !importing);
+        capture.setAlpha(capture.isEnabled()?1f:.5f);
     }
 
     private void editSize(){
@@ -288,7 +303,7 @@ public final class MainActivity extends Activity {
         EditText w=numberField("Ширина (см)",widthCm),h=numberField("Высота (см)",heightCm);
         dialog.addView(label("Ширина",12,MUTED)); dialog.addView(w);
         dialog.addView(label("Высота",12,MUTED)); dialog.addView(h);
-        TextView note=label("Фото будет заполнено по указанным размерам. Вводите размеры оригинала.",12,MUTED);
+        TextView note=label("Если пропорции отличаются от фото, края будут обрезаны по центру.",12,MUTED);
         dialog.addView(note);
         AlertDialog sheet=new AlertDialog.Builder(this).setTitle("Размер картины").setView(dialog)
             .setNegativeButton("Отмена",null).setPositiveButton("Применить",null).create();
@@ -311,6 +326,7 @@ public final class MainActivity extends Activity {
     private EditText numberField(String hint,float value){
         EditText text=new EditText(this);
         text.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        text.setKeyListener(android.text.method.DigitsKeyListener.getInstance("0123456789.,"));
         text.setText(String.format(Locale.US,"%.1f",value));
         text.setHint(hint);
         text.setSelectAllOnFocus(true);
@@ -328,13 +344,14 @@ public final class MainActivity extends Activity {
         Bitmap bmp=Bitmap.createBitmap(gl.getWidth(),gl.getHeight(),Bitmap.Config.ARGB_8888);
         try{
             PixelCopy.request(gl,bmp,result->{
+                if(isDestroyed()){bmp.recycle();return;}
                 if(result!=PixelCopy.SUCCESS){
-                    bmp.recycle();saving=false;capture.setEnabled(renderer.isPlaced());toast("Не удалось получить кадр");return;
+                    bmp.recycle();saving=false;updateCapture();toast("Не удалось получить кадр");return;
                 }
                 worker.execute(()->saveImage(bmp));
             },main);
         }catch(Exception e){
-            bmp.recycle();saving=false;capture.setEnabled(renderer.isPlaced());toast("Не удалось получить кадр");
+            bmp.recycle();saving=false;updateCapture();toast("Не удалось получить кадр");
         }
     }
 
@@ -354,7 +371,7 @@ public final class MainActivity extends Activity {
             }
             ContentValues done=new ContentValues();
             done.put(MediaStore.Images.Media.IS_PENDING,0);
-            getContentResolver().update(uri,done,null,null);
+            if(getContentResolver().update(uri,done,null,null)!=1)throw new IllegalStateException("MediaStore publish failed");
             success=true;
         }catch(Exception e){
             android.util.Log.e("ARArt","Capture failed",e);
@@ -362,7 +379,7 @@ public final class MainActivity extends Activity {
         }finally{
             bitmap.recycle();
             boolean saved=success;
-            main.post(()->{if(!isDestroyed()){saving=false;capture.setEnabled(renderer.isPlaced());toast(saved?"Кадр сохранён в галерее":"Не удалось сохранить кадр");}});
+            main.post(()->{if(!isDestroyed()){saving=false;updateCapture();toast(saved?"Кадр сохранён в галерее":"Не удалось сохранить кадр");}});
         }
     }
 

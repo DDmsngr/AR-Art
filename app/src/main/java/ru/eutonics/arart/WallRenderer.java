@@ -60,9 +60,11 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
     private final float[] vp = new float[16], mvp = new float[16];
     private final AtomicReference<float[]> pendingTap = new AtomicReference<>();
     private final AtomicBoolean pendingReset = new AtomicBoolean(false);
-    private final AtomicReference<float[]> sizeCm = new AtomicReference<>(new float[]{60,40});
+    private record Artwork(Bitmap bitmap, float width, float height) {}
+    private volatile Artwork artwork;
+    private Artwork mappedArtwork;
+    private final float[] uv = new float[8];
     private volatile Session session;
-    private volatile Bitmap artwork;
     private volatile boolean hasPlacedArtwork;
     // Access to these fields is confined to the GL thread (except release after GL pause).
     private Anchor anchor;
@@ -84,11 +86,17 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
     }
 
     void setSession(Session s) {
+        // Publish the session last, before GL resumes.
+        boundSession = null;
+        pendingTap.set(null);
+        previousStatus = "";
+        hasPlacedArtwork = false;
+        planeCheckAt = failedTapUntil = 0;
+        if (cameraProgram != 0 && artProgram != 0) failed = false;
         session = s;
-        geometryDirty = true; // Caller sets session before resuming the GL thread.
     }
-    void setArtwork(Bitmap b) { artwork = b; }
-    void setSize(float w, float h) { sizeCm.set(new float[]{w,h}); }
+    void setArtwork(Bitmap b, float w, float h) { artwork = new Artwork(b,w,h); }
+    void setSize(float w, float h) { setArtwork(artwork.bitmap(),w,h); }
     void tap(float x, float y) { pendingTap.set(new float[]{x,y}); }
     void reset() { pendingTap.set(null); pendingReset.set(true); }
     boolean isPlaced() { return hasPlacedArtwork; }
@@ -139,7 +147,13 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
                 geometryDirty = false;
             }
             Frame frame = s.update();
-            if (frame.getTimestamp() != 0) drawCamera(frame);
+            if (frame.getTimestamp() == 0) {
+                pendingTap.set(null);
+                hasPlacedArtwork = false;
+                report("Подготовка камеры…",false);
+                return;
+            }
+            drawCamera(frame);
             if (pendingReset.getAndSet(false)) {
                 releaseAnchor();
                 failedTapUntil = 0;
@@ -167,6 +181,8 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
                 report("В этой точке стена пока не найдена. Подвигайте камеру и повторите.",hasPlacedArtwork);
             } else if (hasPlacedArtwork) {
                 report("Картина закреплена • Коснитесь другого места, чтобы переместить",true);
+            } else if (anchor != null) {
+                report("Вернитесь к месту установки и медленно подвигайте телефон",false);
             } else {
                 if (now >= planeCheckAt) {
                     planeCheckAt = now + 450;
@@ -197,8 +213,15 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
             if (!(hit.getTrackable() instanceof Plane)) continue;
             Plane p = (Plane)hit.getTrackable();
             if (p.getType()!=Plane.Type.VERTICAL || p.getTrackingState()!=TrackingState.TRACKING
-                || !p.isPoseInPolygon(hit.getHitPose())) continue;
-            Anchor replacement = hit.createAnchor();
+                || p.getSubsumedBy()!=null || !p.isPoseInPolygon(hit.getHitPose())) continue;
+            Anchor replacement;
+            try {
+                replacement = hit.createAnchor();
+            } catch (com.google.ar.core.exceptions.NotTrackingException |
+                     com.google.ar.core.exceptions.ResourceExhaustedException e) {
+                Log.w(TAG,"Anchor unavailable",e);
+                break;
+            }
             releaseAnchor();
             anchor = replacement;
             failedTapUntil = 0;
@@ -219,15 +242,21 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
     }
 
     private boolean drawArtwork(Pose pose) {
-        Bitmap b = artwork;
-        if (b == null) return false;
+        Artwork current = artwork;
+        if (current == null) return false;
+        Bitmap b = current.bitmap();
         if (b != uploadedArtwork) {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,artTexture);
             GLUtils.texImage2D(GLES20.GL_TEXTURE_2D,0,b,0);
             uploadedArtwork = b;
         }
-        float[] size = sizeCm.get();
-        if (!WallGeometry.model(pose.getYAxis(),pose.getTranslation(),size[0],size[1],model)) return false;
+        if (mappedArtwork != current) {
+            WallGeometry.textureUv(b.getWidth(),b.getHeight(),current.width(),current.height(),uv);
+            artUv.position(0);
+            artUv.put(uv).position(0);
+            mappedArtwork = current;
+        }
+        if (!WallGeometry.model(pose.getYAxis(),pose.getTranslation(),current.width(),current.height(),model)) return false;
         Matrix.multiplyMM(vp,0,projection,0,view,0);
         Matrix.multiplyMM(mvp,0,vp,0,model,0);
         GLES20.glEnable(GLES20.GL_DEPTH_TEST);
