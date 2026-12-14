@@ -29,7 +29,7 @@ import java.util.concurrent.Executors;
 import javax.net.ssl.HttpsURLConnection;
 
 final class AppUpdate {
-    private static final String BASE="https://raw.githubusercontent.com/DDmsngr/AR-Art-releases/";
+    private static final String BASE="https://github.com/DDmsngr/AR-Art/releases/";
     private static final String VERSION="v"+BuildConfig.VERSION_NAME+" · "+BuildConfig.VERSION_CODE;
     private final Activity activity;
     private final TextView label;
@@ -71,14 +71,14 @@ final class AppUpdate {
         io.execute(()->{
             try{
                 ByteArrayOutputStream data=new ByteArrayOutputStream();
-                fetch(BASE+"main/manifest.json",data,32768,false);
+                fetch(BASE+"latest/download/manifest.json",data,32768,false);
                 JSONObject json=new JSONObject(data.toString("UTF-8"));
                 int code=json.getInt("versionCode");
                 Release next=null;
                 if(code>BuildConfig.VERSION_CODE){
                     String url=json.getString("apkUrl");
                     String sha=json.getString("sha256");
-                    if(!url.equals(BASE+"v"+code+"/AR-Art.apk") || !sha.matches("[0-9a-f]{64}"))
+                    if(!url.equals(BASE+"download/v"+code+"/AR-Art.apk") || !sha.matches("[0-9a-f]{64}"))
                         throw new IOException("Invalid update manifest");
                     next=new Release(code,url,sha);
                 }
@@ -138,7 +138,7 @@ final class AppUpdate {
 
     private void fetch(String url,OutputStream out,int limit,boolean progress) throws IOException {
         HttpsURLConnection http=(HttpsURLConnection)new URL(url).openConnection();
-        http.setInstanceFollowRedirects(false);
+        http.setInstanceFollowRedirects(true);
         http.setConnectTimeout(8000);
         http.setReadTimeout(15000);
         http.setUseCaches(false);

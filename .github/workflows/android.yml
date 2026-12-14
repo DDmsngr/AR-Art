@@ -49,13 +49,14 @@ jobs:
           grep -F "package: name='ru.eutonics.arart' versionCode='$AR_VERSION_CODE'" badging.txt
           sha=$(sha256sum AR-Art.apk | cut -d' ' -f1)
           jq -n --argjson versionCode "$AR_VERSION_CODE" --arg sha256 "$sha" \
-            --arg apkUrl "https://raw.githubusercontent.com/DDmsngr/AR-Art-releases/v$AR_VERSION_CODE/AR-Art.apk" \
+            --arg apkUrl "https://github.com/DDmsngr/AR-Art/releases/download/v$AR_VERSION_CODE/AR-Art.apk" \
             '{versionCode:$versionCode,apkUrl:$apkUrl,sha256:$sha256}' > manifest.json
-      - name: Сохранить подписанный APK в приватном релизе
+      - name: Опубликовать подписанный APK и манифест
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "build-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT" \
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          gh release create "v$AR_VERSION_CODE" \
             --target "$GITHUB_SHA" --title "AR Art · сборка $GITHUB_RUN_NUMBER" \
             --notes "Подписанная версия для Android. Коммит $GITHUB_SHA" \
             AR-Art.apk manifest.json certificate.txt app/build/reports/lint-results-debug.{txt,html}
