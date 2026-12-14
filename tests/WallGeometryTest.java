@@ -46,6 +46,13 @@ public class WallGeometryTest {
            WallGeometry.wallNormal(c,l,r,new float[]{0,0,-1},new float[]{0,0,-3},eye)!=null ||
            WallGeometry.wallNormal(new float[]{0,0,-1},l,r,t,b,eye)!=null)
             throw new AssertionError("Invalid depth surface");
-        System.out.println("Wall geometry: 4 orientations, dimensions, orthogonality and size validation, UV, crop and depth normals PASS");
+        float[] projection=new float[16];
+        projection[0]=2; projection[5]=1; projection[8]=.1f; projection[9]=-.1f;
+        float[] point=WallGeometry.unproject(.75f,.25f,2000,projection);
+        near(point[0],.6f);near(point[1],.8f);near(point[2],-2f);
+        if(WallGeometry.unproject(.5f,.5f,0,projection)!=null ||
+           WallGeometry.unproject(.5f,.5f,65535,projection)!=null)
+            throw new AssertionError("Invalid depth");
+        System.out.println("Wall geometry: 4 orientations, dimensions, orthogonality and size validation, UV, crop and depth normals and unprojection PASS");
     }
 }

@@ -78,13 +78,20 @@ public final class MainActivity extends Activity {
         gl.setEGLContextClientVersion(2);
         gl.setEGLConfigChooser(8,8,8,8,16,0);
         gl.setPreserveEGLContextOnPause(true);
+        WallOverlay overlay=new WallOverlay();
         renderer=new WallRenderer((s,placed,ready)->main.post(()->{
                 if(!running)return;
                 renderStatus(s,placed);
                 target.setVisibility(placed?View.GONE:View.VISIBLE);
                 ring.setStroke(dp(3),ready?0xff55efac:0xddffffff);
             }),
-            ()->getWindowManager().getDefaultDisplay().getRotation());
+            ()->getWindowManager().getDefaultDisplay().getRotation(),
+            points->main.post(()->{
+                if(!isDestroyed()){
+                    overlay.points=points;
+                    overlay.invalidate();
+                }
+            }));
         renderer.setArtwork(demoArt(),widthCm,heightCm);
         gl.setRenderer(renderer);
         gl.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);
@@ -107,6 +114,7 @@ public final class MainActivity extends Activity {
         });
         cameraFrame.addView(gl,new FrameLayout.LayoutParams(-1,-1));
 
+        cameraFrame.addView(overlay,new FrameLayout.LayoutParams(-1,-1));
         target=new View(this);
         ring.setShape(GradientDrawable.OVAL);
         ring.setColor(0x22171716);
@@ -409,6 +417,21 @@ public final class MainActivity extends Activity {
             bitmap.recycle();
             boolean saved=success;
             main.post(()->{if(!isDestroyed()){saving=false;updateCapture();toast(saved?"Кадр сохранён в галерее":"Не удалось сохранить кадр");}});
+        }
+    }
+
+    private final class WallOverlay extends View {
+        private float[] points=new float[0];
+        private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        WallOverlay(){
+            super(MainActivity.this);
+            paint.setColor(0xe053f0c3);
+            paint.setShadowLayer(dp(2),0,0,0xaa00392e);
+        }
+        @Override protected void onDraw(Canvas canvas){
+            for(int i=0;i<points.length;i+=2){
+                canvas.drawCircle(points[i]*getWidth(),points[i+1]*getHeight(),dp(3),paint);
+            }
         }
     }
 

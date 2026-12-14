@@ -7,6 +7,14 @@ public final class WallGeometry {
         return Float.isFinite(cm) && cm >= 5f && cm <= 350f;
     }
 
+    // Depth is distance along camera -Z, not distance along the viewing ray.
+    public static float[] unproject(float u,float v,int mm,float[] projection){
+        if(mm<300 || mm>6000 || u<0 || u>=1 || v<0 || v>=1)return null;
+        float z=mm*.001f;
+        return new float[]{(2*u-1+projection[8])*z/projection[0],
+                (1-2*v+projection[9])*z/projection[5],-z};
+    }
+
     // Estimate a wall from four depth samples in world space. Keep the canvas upright.
     public static float[] wallNormal(float[] center, float[] left, float[] right,
                                      float[] top, float[] bottom, float[] eye) {
