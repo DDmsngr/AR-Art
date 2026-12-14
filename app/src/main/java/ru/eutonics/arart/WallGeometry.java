@@ -7,6 +7,25 @@ public final class WallGeometry {
         return Float.isFinite(cm) && cm >= 5f && cm <= 350f;
     }
 
+    // Estimate a wall from four depth samples in world space. Keep the canvas upright.
+    public static float[] wallNormal(float[] center, float[] left, float[] right,
+                                     float[] top, float[] bottom, float[] eye) {
+        float ax=right[0]-left[0], ay=right[1]-left[1], az=right[2]-left[2];
+        float bx=top[0]-bottom[0], by=top[1]-bottom[1], bz=top[2]-bottom[2];
+        float x=ay*bz-az*by, y=az*bx-ax*bz, z=ax*by-ay*bx;
+        float len=(float)Math.hypot(x,z);
+        if(!Float.isFinite(len) || len<.0004f || !(Math.abs(y)<.32f*len)) return null;
+        x/=len; z/=len;
+        float dx=eye[0]-center[0], dz=eye[2]-center[2];
+        float facing=x*dx+z*dz;
+        if(!(Math.abs(facing)>.25f && Math.abs(facing)>.4f*Math.hypot(dx,dz))) return null;
+        for(float[] point:new float[][]{left,right,top,bottom}){
+            float offset=x*(point[0]-center[0])+z*(point[2]-center[2]);
+            if(!(Math.abs(offset)<.07f)) return null;
+        }
+        return facing>0 ? new float[]{x,0,z} : new float[]{-x,0,-z};
+    }
+
     // Center crop without stretching. The bitmap starts at the top left.
     public static void textureUv(int pixelsWide, int pixelsHigh, float w, float h, float[] uv) {
         float ratio = (w * pixelsHigh) / (h * pixelsWide);

@@ -53,6 +53,8 @@ public final class MainActivity extends Activity {
     private Session session;
     private TextView status, dimensions, imageName;
     private Button capture;
+    private View target;
+    private final GradientDrawable ring=new GradientDrawable();
     private boolean foreground, running, installAsked, permissionAsked;
     private boolean saving, importing;
     private Button choose, size;
@@ -75,7 +77,12 @@ public final class MainActivity extends Activity {
         gl.setEGLContextClientVersion(2);
         gl.setEGLConfigChooser(8,8,8,8,16,0);
         gl.setPreserveEGLContextOnPause(true);
-        renderer=new WallRenderer((s,placed)->main.post(()->{if(running)renderStatus(s,placed);}),
+        renderer=new WallRenderer((s,placed,ready)->main.post(()->{
+                if(!running)return;
+                renderStatus(s,placed);
+                target.setVisibility(placed?View.GONE:View.VISIBLE);
+                ring.setStroke(dp(3),ready?0xff55efac:0xddffffff);
+            }),
             ()->getWindowManager().getDefaultDisplay().getRotation());
         renderer.setArtwork(demoArt(),widthCm,heightCm);
         gl.setRenderer(renderer);
@@ -98,6 +105,14 @@ public final class MainActivity extends Activity {
             }
         });
         cameraFrame.addView(gl,new FrameLayout.LayoutParams(-1,-1));
+
+        target=new View(this);
+        ring.setShape(GradientDrawable.OVAL);
+        ring.setColor(0x22171716);
+        ring.setStroke(dp(3),0xddffffff);
+        target.setBackground(ring);
+        target.setVisibility(View.GONE);
+        cameraFrame.addView(target,new FrameLayout.LayoutParams(dp(34),dp(34),Gravity.CENTER));
 
         status=label("Подготовка камеры…",13,CREAM);
         status.setGravity(Gravity.CENTER);
@@ -173,6 +188,9 @@ public final class MainActivity extends Activity {
                 session=new Session(this);
                 Config config=new Config(session);
                 config.setPlaneFindingMode(Config.PlaneFindingMode.VERTICAL);
+                boolean depth=session.isDepthModeSupported(Config.DepthMode.AUTOMATIC);
+                if(depth)config.setDepthMode(Config.DepthMode.AUTOMATIC);
+                android.util.Log.i("ARArt","Depth enabled: "+depth);
                 config.setFocusMode(Config.FocusMode.AUTO);
                 config.setLightEstimationMode(Config.LightEstimationMode.DISABLED);
                 config.setUpdateMode(Config.UpdateMode.LATEST_CAMERA_IMAGE);

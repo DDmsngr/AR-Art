@@ -12,6 +12,7 @@ import com.google.ar.core.Anchor;
 import com.google.ar.core.Camera;
 import com.google.ar.core.Coordinates2d;
 import com.google.ar.core.Frame;
+import com.google.ar.core.DepthPoint;
 import com.google.ar.core.HitResult;
 import com.google.ar.core.Plane;
 import com.google.ar.core.Pose;
@@ -31,7 +32,7 @@ import javax.microedition.khronos.opengles.GL10;
 /** Camera background + true meter-sized, textured vertical plane anchored by ARCore. */
 public final class WallRenderer implements GLSurfaceView.Renderer {
     interface Listener {
-        void status(String message, boolean placed);
+        void status(String message, boolean placed, boolean ready);
     }
 
     private static final String TAG = "ARArt";
@@ -77,7 +78,7 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
     private boolean previousPlaced;
     private long failedTapUntil;
     private long planeCheckAt;
-    private boolean wallFound;
+    private boolean depthEnabled;
     private boolean failed;
 
     WallRenderer(Listener listener, IntSupplier rotation) {
@@ -137,6 +138,7 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
         try {
             if (s != boundSession) {
                 s.setCameraTextureNames(new int[]{cameraTexture});
+                depthEnabled=s.getConfig().getDepthMode()==com.google.ar.core.Config.DepthMode.AUTOMATIC;
                 boundSession = s;
                 geometryDirty = true;
             }
@@ -185,15 +187,15 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
                 report("Вернитесь к месту установки и медленно подвигайте телефон",false);
             } else {
                 if (now >= planeCheckAt) {
-                    planeCheckAt = now + 450;
-                    wallFound = false;
-                    for (Plane p : s.getAllTrackables(Plane.class)) {
-                        if (p.getType()==Plane.Type.VERTICAL && p.getTrackingState()==TrackingState.TRACKING
-                            && p.getSubsumedBy()==null) {wallFound=true;break;}
+                    planeCheckAt=now+150;
+                    Target target=findTarget(frame,width*.5f,height*.5f);
+                    if(target!=null){
+                        report(target.plane()!=null ? "Стена найдена • Коснитесь зелёного круга"
+                                : "Стена найдена по глубине • Коснитесь зелёного круга",false,true);
+                    } else {
+                        report("Наведите круг на стену и плавно шагните в сторону",false);
                     }
                 }
-                report(wallFound ? "Стена найдена • Коснитесь места для картины"
-                      : "Наведите на стену и медленно двигайте телефон в стороны",false);
             }
         } catch (CameraNotAvailableException e) {
             Log.e(TAG,"Camera unavailable",e);
@@ -208,26 +210,56 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
         }
     }
 
+    private record Target(HitResult plane, Pose pose) {}
+
+    private float[] depthSample(Frame frame,float x,float y) {
+        for(HitResult hit:frame.hitTest(x,y)){
+            if(hit.getTrackable() instanceof DepthPoint && hit.getDistance()>.3f && hit.getDistance()<6f)
+                return hit.getHitPose().getTranslation();
+        }
+        return null;
+    }
+
+    private Target findTarget(Frame frame,float x,float y) {
+        for(HitResult hit:frame.hitTest(x,y)){
+            if(hit.getTrackable() instanceof Plane p && p.getType()==Plane.Type.VERTICAL
+                    && p.getTrackingState()==TrackingState.TRACKING && p.getSubsumedBy()==null
+                    && p.isPoseInPolygon(hit.getHitPose())) return new Target(hit,null);
+        }
+        if(!depthEnabled)return null;
+        float d=Math.min(width,height)*.065f;
+        if(x<d || y<d || x>=width-d || y>=height-d)return null;
+        float[] c=depthSample(frame,x,y);
+        if(c==null)return null;
+        float[] l=depthSample(frame,x-d,y),r=depthSample(frame,x+d,y);
+        float[] t=depthSample(frame,x,y-d),b=depthSample(frame,x,y+d);
+        if(l==null || r==null || t==null || b==null)return null;
+        float[] n=WallGeometry.wallNormal(c,l,r,t,b,frame.getCamera().getPose().getTranslation());
+        if(n==null)return null;
+        // Rotate local +Y onto +Z, then turn it toward the measured wall normal.
+        double half=Math.atan2(n[0],n[2])*.5;
+        float sin=(float)Math.sin(half),cos=(float)Math.cos(half);
+        Pose pose=new Pose(c,new float[]{0,sin,0,cos})
+                .compose(Pose.makeRotation(.70710677f,0,0,.70710677f));
+        return new Target(null,pose);
+    }
+
     private void place(Frame frame,float[] tap) {
-        for (HitResult hit : frame.hitTest(tap[0],tap[1])) {
-            if (!(hit.getTrackable() instanceof Plane)) continue;
-            Plane p = (Plane)hit.getTrackable();
-            if (p.getType()!=Plane.Type.VERTICAL || p.getTrackingState()!=TrackingState.TRACKING
-                || p.getSubsumedBy()!=null || !p.isPoseInPolygon(hit.getHitPose())) continue;
-            Anchor replacement;
+        Target target=findTarget(frame,tap[0],tap[1]);
+        if(target!=null){
             try {
-                replacement = hit.createAnchor();
+                Anchor next=target.plane()!=null ? target.plane().createAnchor() : session.createAnchor(target.pose());
+                releaseAnchor();
+                anchor=next;
+                Log.i(TAG,target.plane()!=null?"Anchor: plane":"Anchor: depth");
+                failedTapUntil=0;
+                return;
             } catch (com.google.ar.core.exceptions.NotTrackingException |
                      com.google.ar.core.exceptions.ResourceExhaustedException e) {
                 Log.w(TAG,"Anchor unavailable",e);
-                break;
             }
-            releaseAnchor();
-            anchor = replacement;
-            failedTapUntil = 0;
-            return;
         }
-        failedTapUntil = SystemClock.uptimeMillis()+2600;
+        failedTapUntil=SystemClock.uptimeMillis()+1400;
     }
 
     private void drawCamera(Frame frame) {
@@ -267,10 +299,14 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
     }
 
     private void report(String s,boolean placed) {
+        report(s,placed,false);
+    }
+
+    private void report(String s,boolean placed,boolean ready) {
         if (s.equals(previousStatus) && previousPlaced==placed) return;
         previousStatus = s;
         previousPlaced = placed;
-        listener.status(s,placed);
+        listener.status(s,placed,ready);
     }
 
     private static FloatBuffer buffer(float... data) {

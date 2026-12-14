@@ -39,6 +39,13 @@ public class WallGeometryTest {
         near(uv[0],.25f); near(uv[2],.75f); near(uv[1],1); near(uv[5],0);
         WallGeometry.textureUv(400,800,40,40,uv);
         near(uv[1],.75f); near(uv[5],.25f); near(uv[0],0); near(uv[2],1);
-        System.out.println("Wall geometry: 4 orientations, dimensions, orthogonality and size validation, UV and crop PASS");
+        float[] c={0,0,-2}, l={-.1f,0,-2}, r={.1f,0,-2}, t={0,.1f,-2}, b={0,-.1f,-2}, eye=new float[3];
+        near(WallGeometry.wallNormal(c,l,r,t,b,eye)[2],1);
+        near(WallGeometry.wallNormal(c,t,b,r,l,eye)[2],1);
+        if(WallGeometry.wallNormal(c,l,r,l,r,eye)!=null ||
+           WallGeometry.wallNormal(c,l,r,new float[]{0,0,-1},new float[]{0,0,-3},eye)!=null ||
+           WallGeometry.wallNormal(new float[]{0,0,-1},l,r,t,b,eye)!=null)
+            throw new AssertionError("Invalid depth surface");
+        System.out.println("Wall geometry: 4 orientations, dimensions, orthogonality and size validation, UV, crop and depth normals PASS");
     }
 }
