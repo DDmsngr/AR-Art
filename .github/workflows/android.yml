@@ -1,0 +1,31 @@
+name: AR Art
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Проверка геометрии
+        run: |
+          javac -encoding UTF-8 -d build/tests app/src/main/java/ru/eutonics/arart/WallGeometry.java tests/WallGeometryTest.java
+          java -cp build/tests WallGeometryTest
+      - name: Lint и сборка APK
+        run: bash gradlew --no-daemon :app:lint :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lint
+          path: app/build/reports/lint-results-*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AR-Art-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

@@ -1,0 +1,303 @@
+package ru.eutonics.arart;
+
+import android.graphics.Bitmap;
+import android.opengl.GLES11Ext;
+import android.opengl.GLES20;
+import android.opengl.GLSurfaceView;
+import android.opengl.GLUtils;
+import android.opengl.Matrix;
+import android.os.SystemClock;
+import android.util.Log;
+import com.google.ar.core.Anchor;
+import com.google.ar.core.Camera;
+import com.google.ar.core.Coordinates2d;
+import com.google.ar.core.Frame;
+import com.google.ar.core.HitResult;
+import com.google.ar.core.Plane;
+import com.google.ar.core.Pose;
+import com.google.ar.core.Session;
+import com.google.ar.core.TrackingState;
+import com.google.ar.core.exceptions.CameraNotAvailableException;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.IntSupplier;
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.opengles.GL10;
+
+/** Camera background + true meter-sized, textured vertical plane anchored by ARCore. */
+public final class WallRenderer implements GLSurfaceView.Renderer {
+    interface Listener {
+        void status(String message, boolean placed);
+    }
+
+    private static final String TAG = "ARArt";
+    private static final String CAMERA_VERTEX =
+        "attribute vec2 aPos; attribute vec2 aUv; varying vec2 vUv;" +
+        "void main(){gl_Position=vec4(aPos,0.0,1.0); vUv=aUv;}";
+    private static final String CAMERA_FRAGMENT =
+        "#extension GL_OES_EGL_image_external : require\n" +
+        "precision mediump float; uniform samplerExternalOES uTex; varying vec2 vUv;" +
+        "void main(){gl_FragColor=texture2D(uTex,vUv);}";
+    private static final String ART_VERTEX =
+        "attribute vec2 aPos; attribute vec2 aUv; varying vec2 vUv; uniform mat4 uMvp;" +
+        "void main(){gl_Position=uMvp*vec4(aPos,0.0,1.0);vUv=aUv;}";
+    private static final String ART_FRAGMENT =
+        "precision mediump float; uniform sampler2D uTex; varying vec2 vUv;" +
+        "void main(){vec4 c=texture2D(uTex,vUv);gl_FragColor=vec4(c.rgb,1.0);}";
+
+    private final Listener listener;
+    private final IntSupplier rotation;
+    private final FloatBuffer cameraQuad = buffer(-1,-1, 1,-1, -1,1, 1,1);
+    private final FloatBuffer cameraUv = buffer(0,0, 0,0, 0,0, 0,0);
+    private final FloatBuffer artQuad = buffer(-.5f,-.5f, .5f,-.5f, -.5f,.5f, .5f,.5f);
+    // Android Bitmaps start at top-left; bottom vertices must sample v=1.
+    private final FloatBuffer artUv = buffer(0,1, 1,1, 0,0, 1,0);
+    private final float[] view = new float[16], projection = new float[16], model = new float[16];
+    private final float[] vp = new float[16], mvp = new float[16];
+    private final AtomicReference<float[]> pendingTap = new AtomicReference<>();
+    private final AtomicBoolean pendingReset = new AtomicBoolean(false);
+    private final AtomicReference<float[]> sizeCm = new AtomicReference<>(new float[]{60,40});
+    private volatile Session session;
+    private volatile Bitmap artwork;
+    private volatile boolean hasPlacedArtwork;
+    // Access to these fields is confined to the GL thread (except release after GL pause).
+    private Anchor anchor;
+    private Session boundSession;
+    private int cameraTexture, artTexture, cameraProgram, artProgram;
+    private int width, height, geometryRotation = -1;
+    private boolean geometryDirty = true;
+    private Bitmap uploadedArtwork;
+    private String previousStatus = "";
+    private boolean previousPlaced;
+    private long failedTapUntil;
+    private long planeCheckAt;
+    private boolean wallFound;
+    private boolean failed;
+
+    WallRenderer(Listener listener, IntSupplier rotation) {
+        this.listener = listener;
+        this.rotation = rotation;
+    }
+
+    void setSession(Session s) {
+        session = s;
+        geometryDirty = true; // Caller sets session before resuming the GL thread.
+    }
+    void setArtwork(Bitmap b) { artwork = b; }
+    void setSize(float w, float h) { sizeCm.set(new float[]{w,h}); }
+    void tap(float x, float y) { pendingTap.set(new float[]{x,y}); }
+    void reset() { pendingTap.set(null); pendingReset.set(true); }
+    boolean isPlaced() { return hasPlacedArtwork; }
+    // Called after GLSurfaceView.onPause() so no concurrent access to Anchor.
+    void releaseAnchor() {
+        if (anchor != null) { anchor.detach(); anchor = null; }
+        hasPlacedArtwork = false;
+    }
+
+    @Override public void onSurfaceCreated(GL10 unused, EGLConfig config) {
+        GLES20.glClearColor(.09f,.09f,.09f,1f);
+        try {
+            cameraProgram = program(CAMERA_VERTEX, CAMERA_FRAGMENT);
+            artProgram = program(ART_VERTEX, ART_FRAGMENT);
+            cameraTexture = texture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES);
+            artTexture = texture(GLES20.GL_TEXTURE_2D);
+            boundSession = null;
+            uploadedArtwork = null;
+            geometryDirty = true;
+            failed = false;
+        } catch (RuntimeException e) {
+            failed = true;
+            Log.e(TAG,"GL initialization failed",e);
+            report("Ошибка графики: " + e.getMessage(),false);
+        }
+    }
+
+    @Override public void onSurfaceChanged(GL10 unused, int w, int h) {
+        width = w; height = h;
+        geometryDirty = true;
+        GLES20.glViewport(0,0,w,h);
+    }
+
+    @Override public void onDrawFrame(GL10 unused) {
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT | GLES20.GL_DEPTH_BUFFER_BIT);
+        Session s = session;
+        if (s == null || width <= 0 || height <= 0 || failed) return;
+        try {
+            if (s != boundSession) {
+                s.setCameraTextureNames(new int[]{cameraTexture});
+                boundSession = s;
+                geometryDirty = true;
+            }
+            int rot = rotation.getAsInt();
+            if (geometryDirty || rot != geometryRotation) {
+                s.setDisplayGeometry(rot,width,height);
+                geometryRotation = rot;
+                geometryDirty = false;
+            }
+            Frame frame = s.update();
+            if (frame.getTimestamp() != 0) drawCamera(frame);
+            if (pendingReset.getAndSet(false)) {
+                releaseAnchor();
+                failedTapUntil = 0;
+            }
+            Camera camera = frame.getCamera();
+            if (camera.getTrackingState() != TrackingState.TRACKING) {
+                pendingTap.set(null);
+                hasPlacedArtwork = false;
+                report("Медленно двигайте телефон. Нужно больше света и деталей стены.",false);
+                return;
+            }
+
+            float[] tap = pendingTap.getAndSet(null);
+            if (tap != null && artwork != null) place(frame,tap);
+            if (anchor != null && anchor.getTrackingState() == TrackingState.TRACKING) {
+                camera.getViewMatrix(view,0);
+                camera.getProjectionMatrix(projection,0,.03f,50f);
+                hasPlacedArtwork = drawArtwork(anchor.getPose());
+            } else {
+                if (anchor != null && anchor.getTrackingState() == TrackingState.STOPPED) releaseAnchor();
+                hasPlacedArtwork = false;
+            }
+            long now = SystemClock.uptimeMillis();
+            if (now < failedTapUntil) {
+                report("В этой точке стена пока не найдена. Подвигайте камеру и повторите.",hasPlacedArtwork);
+            } else if (hasPlacedArtwork) {
+                report("Картина закреплена • Коснитесь другого места, чтобы переместить",true);
+            } else {
+                if (now >= planeCheckAt) {
+                    planeCheckAt = now + 450;
+                    wallFound = false;
+                    for (Plane p : s.getAllTrackables(Plane.class)) {
+                        if (p.getType()==Plane.Type.VERTICAL && p.getTrackingState()==TrackingState.TRACKING
+                            && p.getSubsumedBy()==null) {wallFound=true;break;}
+                    }
+                }
+                report(wallFound ? "Стена найдена • Коснитесь места для картины"
+                      : "Наведите на стену и медленно двигайте телефон в стороны",false);
+            }
+        } catch (CameraNotAvailableException e) {
+            Log.e(TAG,"Camera unavailable",e);
+            failed = true;
+            hasPlacedArtwork = false;
+            report("Камера недоступна. Закройте приложение и откройте снова.",false);
+        } catch (RuntimeException e) {
+            Log.e(TAG,"AR render failed",e);
+            failed = true;
+            hasPlacedArtwork = false;
+            report("Ошибка AR. Перезапустите приложение.",false);
+        }
+    }
+
+    private void place(Frame frame,float[] tap) {
+        for (HitResult hit : frame.hitTest(tap[0],tap[1])) {
+            if (!(hit.getTrackable() instanceof Plane)) continue;
+            Plane p = (Plane)hit.getTrackable();
+            if (p.getType()!=Plane.Type.VERTICAL || p.getTrackingState()!=TrackingState.TRACKING
+                || !p.isPoseInPolygon(hit.getHitPose())) continue;
+            Anchor replacement = hit.createAnchor();
+            releaseAnchor();
+            anchor = replacement;
+            failedTapUntil = 0;
+            return;
+        }
+        failedTapUntil = SystemClock.uptimeMillis()+2600;
+    }
+
+    private void drawCamera(Frame frame) {
+        cameraQuad.position(0);
+        cameraUv.position(0);
+        frame.transformCoordinates2d(Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES,
+              cameraQuad,Coordinates2d.TEXTURE_NORMALIZED,cameraUv);
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+        GLES20.glDepthMask(false);
+        drawQuad(cameraProgram, cameraTexture, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraQuad,cameraUv,null);
+        GLES20.glDepthMask(true);
+    }
+
+    private boolean drawArtwork(Pose pose) {
+        Bitmap b = artwork;
+        if (b == null) return false;
+        if (b != uploadedArtwork) {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,artTexture);
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D,0,b,0);
+            uploadedArtwork = b;
+        }
+        float[] size = sizeCm.get();
+        if (!WallGeometry.model(pose.getYAxis(),pose.getTranslation(),size[0],size[1],model)) return false;
+        Matrix.multiplyMM(vp,0,projection,0,view,0);
+        Matrix.multiplyMM(mvp,0,vp,0,model,0);
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST);
+        GLES20.glDepthMask(true);
+        drawQuad(artProgram, artTexture, GLES20.GL_TEXTURE_2D, artQuad,artUv,mvp);
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+        return GLES20.glGetError()==GLES20.GL_NO_ERROR;
+    }
+
+    private void report(String s,boolean placed) {
+        if (s.equals(previousStatus) && previousPlaced==placed) return;
+        previousStatus = s;
+        previousPlaced = placed;
+        listener.status(s,placed);
+    }
+
+    private static FloatBuffer buffer(float... data) {
+        FloatBuffer f = ByteBuffer.allocateDirect(data.length*4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+        f.put(data).position(0);
+        return f;
+    }
+
+    private static int texture(int target) {
+        int[] names = new int[1];
+        GLES20.glGenTextures(1,names,0);
+        GLES20.glBindTexture(target,names[0]);
+        GLES20.glTexParameteri(target,GLES20.GL_TEXTURE_MIN_FILTER,GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(target,GLES20.GL_TEXTURE_MAG_FILTER,GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(target,GLES20.GL_TEXTURE_WRAP_S,GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(target,GLES20.GL_TEXTURE_WRAP_T,GLES20.GL_CLAMP_TO_EDGE);
+        return names[0];
+    }
+
+    private static void drawQuad(int prog,int tex,int target,FloatBuffer pos,FloatBuffer uv,float[] mat) {
+        GLES20.glUseProgram(prog);
+        int p=GLES20.glGetAttribLocation(prog,"aPos"), u=GLES20.glGetAttribLocation(prog,"aUv");
+        pos.position(0);uv.position(0);
+        GLES20.glVertexAttribPointer(p,2,GLES20.GL_FLOAT,false,0,pos);
+        GLES20.glVertexAttribPointer(u,2,GLES20.GL_FLOAT,false,0,uv);
+        GLES20.glEnableVertexAttribArray(p);
+        GLES20.glEnableVertexAttribArray(u);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(target,tex);
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(prog,"uTex"),0);
+        if(mat!=null) GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(prog,"uMvp"),1,false,mat,0);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP,0,4);
+        GLES20.glDisableVertexAttribArray(p);
+        GLES20.glDisableVertexAttribArray(u);
+    }
+
+    private static int shader(int type,String source) {
+        int id=GLES20.glCreateShader(type);
+        GLES20.glShaderSource(id,source);
+        GLES20.glCompileShader(id);
+        int[] ok=new int[1];
+        GLES20.glGetShaderiv(id,GLES20.GL_COMPILE_STATUS,ok,0);
+        if(ok[0]==0) throw new IllegalStateException(GLES20.glGetShaderInfoLog(id));
+        return id;
+    }
+
+    private static int program(String vertex,String fragment) {
+        int v=shader(GLES20.GL_VERTEX_SHADER,vertex),f=shader(GLES20.GL_FRAGMENT_SHADER,fragment);
+        int p=GLES20.glCreateProgram();
+        GLES20.glAttachShader(p,v);
+        GLES20.glAttachShader(p,f);
+        GLES20.glLinkProgram(p);
+        int[] ok=new int[1];
+        GLES20.glGetProgramiv(p,GLES20.GL_LINK_STATUS,ok,0);
+        GLES20.glDeleteShader(v);GLES20.glDeleteShader(f);
+        if(ok[0]==0) throw new IllegalStateException(GLES20.glGetProgramInfoLog(p));
+        return p;
+    }
+}
