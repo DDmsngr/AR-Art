@@ -178,6 +178,9 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
             }
             int rot = rotation.getAsInt();
             if (geometryDirty || rot != geometryRotation) {
+                pendingTap.set(null);
+                clearMeasurements();
+                showMarkers(EMPTY);
                 s.setDisplayGeometry(rot,width,height);
                 geometryRotation = rot;
                 geometryDirty = false;

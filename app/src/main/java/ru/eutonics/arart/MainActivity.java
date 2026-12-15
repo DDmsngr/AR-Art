@@ -6,6 +6,9 @@ import android.app.AlertDialog;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.ColorSpace;
@@ -30,10 +33,13 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import com.google.ar.core.ArCoreApk;
+import com.google.ar.core.CameraConfig;
+import com.google.ar.core.CameraConfigFilter;
 import com.google.ar.core.Config;
 import com.google.ar.core.Session;
 
@@ -48,6 +54,9 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
     private static final int CAMERA_REQUEST=10, PICK_IMAGE=20;
     private static final int INK=0xff171716, PANEL=0xff282824, CREAM=0xfff0e5ce, GOLD=0xffc49b63, MUTED=0xffc0b9ab;
+    private LinearLayout root,controls,measurements;
+    private ScrollView panel;
+    private FrameLayout cameraFrame;
     private GLSurfaceView gl;
     private WallRenderer renderer;
     private Session session;
@@ -70,11 +79,11 @@ public final class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().setStatusBarColor(INK);
         getWindow().setNavigationBarColor(INK);
-        LinearLayout root=new LinearLayout(this);
+        root=new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(INK);
 
-        FrameLayout cameraFrame=new FrameLayout(this);
+        cameraFrame=new FrameLayout(this);
         gl=new GLSurfaceView(this);
         gl.setEGLContextClientVersion(2);
         gl.setEGLConfigChooser(8,8,8,8,16,0);
@@ -134,7 +143,7 @@ public final class MainActivity extends Activity {
         status.setOnClickListener(v->{if(!running)startAr(true);});
         root.addView(cameraFrame,new LinearLayout.LayoutParams(-1,0,1));
 
-        LinearLayout controls=new LinearLayout(this);
+        controls=new LinearLayout(this);
         controls.setOrientation(LinearLayout.VERTICAL);
         controls.setPadding(dp(16),dp(10),dp(16),dp(12));
         imageName=label(selectedName,13,MUTED);
@@ -150,7 +159,7 @@ public final class MainActivity extends Activity {
         info.addView(version,new LinearLayout.LayoutParams(-2,dp(40)));
         controls.addView(info);
         updates=new AppUpdate(this,version);
-        LinearLayout measurements=new LinearLayout(this);
+        measurements=new LinearLayout(this);
         measurements.setGravity(Gravity.CENTER_VERTICAL);
         measurements.addView(dimensions,new LinearLayout.LayoutParams(0,-2,1));
         wallDistance=button("До стены · авто",false);
@@ -177,9 +186,53 @@ public final class MainActivity extends Activity {
         addWeighted(row2,reset);addWeighted(row2,capture);
         controls.addView(row2);
 
-        root.addView(controls,new LinearLayout.LayoutParams(-1,-2));
+        panel=new ScrollView(this);
+        panel.setFillViewport(true);
+        panel.addView(controls);
+        root.addView(panel);
+        layoutCamera(getResources().getConfiguration());
         setContentView(root);
         ArCoreApk.getInstance().checkAvailability(this);
+    }
+
+    @Override public void onConfigurationChanged(Configuration config){
+        super.onConfigurationChanged(config);
+        layoutCamera(config);
+    }
+
+    private void layoutCamera(Configuration config){
+        boolean wide=config.orientation==Configuration.ORIENTATION_LANDSCAPE;
+        root.setOrientation(wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+        cameraFrame.setLayoutParams(new LinearLayout.LayoutParams(wide?0:-1,wide?-1:0,1));
+        panel.setLayoutParams(new LinearLayout.LayoutParams(wide?dp(Math.min(258,config.screenWidthDp/3)):-1,wide?-1:-2));
+        int pad=dp(wide?10:16);
+        controls.setPadding(pad,dp(8),pad,dp(10));
+        controls.setGravity(wide?Gravity.CENTER_VERTICAL:Gravity.TOP);
+        measurements.setOrientation(wide?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
+        dimensions.setTextSize(wide?21:24);
+        dimensions.setLayoutParams(wide?new LinearLayout.LayoutParams(-1,dp(44))
+                :new LinearLayout.LayoutParams(0,-2,1));
+        wallDistance.setLayoutParams(new LinearLayout.LayoutParams(wide?-1:dp(136),dp(48)));
+        panel.scrollTo(0,0);
+    }
+
+    private void inspectCameras(){
+        try{
+            CameraManager manager=getSystemService(CameraManager.class);
+            CameraConfigFilter filter=new CameraConfigFilter(session)
+                    .setFacingDirection(CameraConfig.FacingDirection.BACK);
+            java.util.Set<String> ids=new java.util.LinkedHashSet<>();
+            for(CameraConfig config:session.getSupportedCameraConfigs(filter))ids.add(config.getCameraId());
+            android.util.Log.i("ARArt","ARCore rear IDs="+ids+" active="+session.getCameraConfig().getCameraId());
+            for(String id:ids){
+                CameraCharacteristics info=manager.getCameraCharacteristics(id);
+                android.util.Log.i("ARArt","Rear "+id+" focal mm="+java.util.Arrays.toString(
+                        info.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS))
+                        +" sensor="+info.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE));
+            }
+        }catch(android.hardware.camera2.CameraAccessException | RuntimeException e){
+            android.util.Log.w("ARArt","Camera details unavailable",e);
+        }
     }
 
     @Override public void onResume() {
@@ -211,6 +264,7 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 session=new Session(this);
+                inspectCameras();
                 Config config=new Config(session);
                 config.setPlaneFindingMode(Config.PlaneFindingMode.VERTICAL);
                 boolean depth=session.isDepthModeSupported(Config.DepthMode.AUTOMATIC);
@@ -346,7 +400,9 @@ public final class MainActivity extends Activity {
         EditText field=numberField("45–600 см",measuredCm);
         if(measuredCm==0)field.setText("");
         body.addView(field);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("До стены, см").setView(body)
+        ScrollView scroll=new ScrollView(this);
+        scroll.addView(body);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("До стены, см").setView(scroll)
             .setNeutralButton("Авто",(d,id)->setDistance(0))
             .setNegativeButton("Отмена",null).setPositiveButton("Применить",null).create();
         dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
@@ -376,7 +432,9 @@ public final class MainActivity extends Activity {
         dialog.addView(label("Высота",12,MUTED)); dialog.addView(h);
         TextView note=label("Если пропорции отличаются от фото, края будут обрезаны по центру.",12,MUTED);
         dialog.addView(note);
-        AlertDialog sheet=new AlertDialog.Builder(this).setTitle("Размер картины").setView(dialog)
+        ScrollView scroll=new ScrollView(this);
+        scroll.addView(dialog);
+        AlertDialog sheet=new AlertDialog.Builder(this).setTitle("Размер картины").setView(scroll)
             .setNegativeButton("Отмена",null).setPositiveButton("Применить",null).create();
         sheet.setOnShowListener(d->{
             sheet.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
