@@ -53,7 +53,8 @@ public final class MainActivity extends Activity {
     private Session session;
     private TextView status, dimensions, imageName;
     private AppUpdate updates;
-    private Button capture;
+    private Button capture,wallDistance;
+    private float measuredCm;
     private View target;
     private final GradientDrawable ring=new GradientDrawable();
     private boolean foreground, running, installAsked, permissionAsked;
@@ -149,7 +150,13 @@ public final class MainActivity extends Activity {
         info.addView(version,new LinearLayout.LayoutParams(-2,dp(40)));
         controls.addView(info);
         updates=new AppUpdate(this,version);
-        controls.addView(dimensions);
+        LinearLayout measurements=new LinearLayout(this);
+        measurements.setGravity(Gravity.CENTER_VERTICAL);
+        measurements.addView(dimensions,new LinearLayout.LayoutParams(0,-2,1));
+        wallDistance=button("До стены · авто",false);
+        wallDistance.setOnClickListener(v->editDistance());
+        measurements.addView(wallDistance,new LinearLayout.LayoutParams(dp(136),dp(48)));
+        controls.addView(measurements);
 
         LinearLayout row1=new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
@@ -329,6 +336,33 @@ public final class MainActivity extends Activity {
     private void updateCapture(){
         capture.setEnabled(running && renderer.isPlaced() && !saving && !importing);
         capture.setAlpha(capture.isEnabled()?1f:.5f);
+    }
+
+    private void editDistance(){
+        LinearLayout body=new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(24),dp(12),dp(24),0);
+        body.addView(label("Если глубина определяется неверно, измерьте расстояние от камеры до стены. Держите телефон прямо, параллельно стене. После смены режима коснитесь стены для новой установки.",14,CREAM));
+        EditText field=numberField("45–600 см",measuredCm);
+        if(measuredCm==0)field.setText("");
+        body.addView(field);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("До стены, см").setView(body)
+            .setNeutralButton("Авто",(d,id)->setDistance(0))
+            .setNegativeButton("Отмена",null).setPositiveButton("Применить",null).create();
+        dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            float cm=parse(field);
+            if(!WallGeometry.validDistance(cm)){field.setError("45–600 см");return;}
+            setDistance(cm);
+            dialog.dismiss();
+        }));
+        dialog.show();
+    }
+
+    private void setDistance(float cm){
+        measuredCm=cm;
+        wallDistance.setText(cm==0?"До стены · авто":String.format(Locale.getDefault(),"До стены · %.1f см",cm));
+        renderer.setDistance(cm);
+        capture.setEnabled(false);
     }
 
     private void editSize(){

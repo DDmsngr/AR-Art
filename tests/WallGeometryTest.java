@@ -57,6 +57,15 @@ public class WallGeometryTest {
         near(WallGeometry.medianDepth(new int[]{700,710,1500,1520,1530},5),0);
         WallGeometry.WallSamples window=new WallGeometry.WallSamples();
         float[] normal={0,0,1};
+        float[] center=WallGeometry.intersectWall(eye,new float[]{0,0,-1},normal,132f/100);
+        near(center[2],-1.32f);
+        float[] moved=WallGeometry.intersectWall(new float[]{.12f,0,.2f},new float[]{.25f,.1f,-1},normal,1.52f);
+        near(moved[0],.5f);near(moved[2],center[2]);
+        if(WallGeometry.intersectWall(eye,new float[]{1,0,0},normal,1.32f)!=null ||
+           WallGeometry.validDistance(Float.NaN) || WallGeometry.validDistance(0) ||
+           !WallGeometry.validDistance(132))throw new AssertionError("Invalid manual wall");
+        if(!WallGeometry.model(normal,center,60,40,m))throw new AssertionError("Manual model");
+        near(m[0]/.95f,60f/95f);
         for(int i=0;i<5;i++){
             if(window.add(0,c,normal,eye)!=null)throw new AssertionError("Repeated frame accepted");
         }

@@ -15,6 +15,19 @@ public final class WallGeometry {
                 (1-2*v+projection[9])*z/projection[5],-z};
     }
 
+    public static boolean validDistance(float cm){
+        return Float.isFinite(cm) && cm>=45 && cm<=600;
+    }
+
+    // The distance is perpendicular to the wall, even for an off-centre tap.
+    public static float[] intersectWall(float[] eye,float[] ray,float[] normal,float distance){
+        float dot=-(normal[0]*ray[0]+normal[2]*ray[2]);
+        if(!(dot>.15f && distance>.05f))return null;
+        float k=distance/dot;
+        if(!Float.isFinite(k) || k>10)return null;
+        return new float[]{eye[0]+k*ray[0],eye[1]+k*ray[1],eye[2]+k*ray[2]};
+    }
+
     public static int medianDepth(int[] depths,int count) {
         if(count<5)return 0;
         java.util.Arrays.sort(depths,0,count);

@@ -103,6 +103,13 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
     }
     private long planeCheckAt;
     private boolean depthEnabled;
+    private final AtomicReference<Float> pendingDistance=new AtomicReference<>();
+    private float measuredCm;
+
+    void setDistance(float cm){
+        pendingTap.set(null);
+        pendingDistance.set(cm);
+    }
     private boolean failed;
 
     WallRenderer(Listener listener, IntSupplier rotation, Consumer<float[]> markers) {
@@ -183,7 +190,9 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
                 return;
             }
             drawCamera(frame);
-            if (pendingReset.getAndSet(false)) {
+            Float distanceChange=pendingDistance.getAndSet(null);
+            if(distanceChange!=null)measuredCm=distanceChange;
+            if (pendingReset.getAndSet(false) || distanceChange!=null) {
                 releaseAnchor();
                 clearMeasurements();
                 failedTapUntil = 0;
@@ -199,7 +208,7 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
                     case INSUFFICIENT_FEATURES -> "Включите в кадр край двери или предметы рядом со стеной";
                     default -> "Ищу ориентиры. Плавно сместите телефон вбок";
                 };
-                report(hint,false);
+                report(anchor!=null?"Ищу прежнее место. "+hint:hint,false);
                 return;
             }
 
@@ -216,7 +225,7 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
                 if(result!=null){
                     measuring=null;
                     place(result);
-                } else if(now>=deadline){
+                } else if(now>=deadline || measuredCm>0){
                     measuring=null;
                     failedTapUntil=now+1600;
                 }
@@ -232,7 +241,7 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
             if(measuring!=null){
                 report("Уточняю расстояние. Удерживайте телефон неподвижно",hasPlacedArtwork);
             } else if (now < failedTapUntil) {
-                report("Нет устойчивого замера. Попробуйте ещё раз",hasPlacedArtwork);
+                report(measuredCm>0?guidance:"Нет устойчивого замера. Попробуйте ещё раз",hasPlacedArtwork);
             } else if (hasPlacedArtwork) {
                 if(now>=nextDistance){
                     nextDistance=now+400;
@@ -245,9 +254,11 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
                     Target target=findTarget(frame,width*.5f,height*.5f,true);
                     if(target!=null){
                         Pose hit=target.plane()!=null?target.plane().getHitPose():target.pose();
-                        report(meters(distance(camera.getPose(),hit))+" до стены • Коснитесь зелёного круга",false,true);
+                        String hint=measuredCm>0?"Ручной замер • Держите телефон параллельно стене и коснитесь экрана"
+                                : meters(distance(camera.getPose(),hit))+" до стены • Коснитесь зелёного круга";
+                        report(hint,false,true);
                     } else {
-                        report(anchor!=null?"Якорь потерян из виду. Вернитесь или выберите новое место":guidance,false,false);
+                        report(anchor!=null && measuredCm==0?"Вернитесь к картине или выберите новое место":guidance,false,false);
                     }
                 }
             }
@@ -271,7 +282,47 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
         showingMarkers=points.length>0;
     }
 
+    private Target measuredTarget(Camera camera,float x,float y){
+        Pose viewPose=camera.getDisplayOrientedPose();
+        float[] eye=viewPose.getTranslation();
+        float nx,nz,d;
+        if(anchor==null){
+            float[] back=viewPose.getZAxis();
+            float len=(float)Math.hypot(back[0],back[2]);
+            if(len<.97f){
+                guidance="Выровняйте телефон по вертикали";
+                return null;
+            }
+            nx=back[0]/len;
+            nz=back[2]/len;
+            d=measuredCm/100f;
+        }else{
+            // Move along the anchored wall, even if the phone has moved since calibration.
+            if(anchor.getTrackingState()!=TrackingState.TRACKING){
+                guidance="Вернитесь к картине или снимите её для новой установки";
+                return null;
+            }
+            Pose wall=anchor.getPose();
+            float[] n=wall.getYAxis();
+            float len=(float)Math.hypot(n[0],n[2]);
+            nx=n[0]/len;
+            nz=n[2]/len;
+            d=(eye[0]-wall.tx())*nx+(eye[2]-wall.tz())*nz;
+        }
+        camera.getProjectionMatrix(projection,0,.03f,50f);
+        float[] local=WallGeometry.unproject(x/width,y/height,1000,projection);
+        if(local==null){guidance="Коснитесь экрана ближе к центру";return null;}
+        float[] ray=viewPose.rotateVector(local);
+        float[] point=WallGeometry.intersectWall(eye,ray,new float[]{nx,0,nz},d);
+        if(point==null){guidance="Направьте камеру на выбранную стену";return null;}
+        return new Target(null,DepthMap.wallPose(point,nx,nz));
+    }
+
     private Target findTarget(Frame frame,float x,float y,boolean preview) {
+        if(measuredCm>0){
+            showMarkers(EMPTY);
+            return measuredTarget(frame.getCamera(),x,y);
+        }
         HitResult plane=null;
         for(HitResult hit:frame.hitTest(x,y)){
             if(hit.getTrackable() instanceof Plane p && p.getType()==Plane.Type.VERTICAL
@@ -318,7 +369,7 @@ public final class WallRenderer implements GLSurfaceView.Renderer {
                 releaseAnchor();
                 anchor=next;
                 clearMeasurements();
-                Log.i(TAG,target.plane()!=null?"Anchor: plane":"Anchor: filtered depth map");
+                Log.i(TAG,measuredCm>0?"Anchor: measured wall":target.plane()!=null?"Anchor: plane":"Anchor: filtered depth map");
                 failedTapUntil=0;
                 return;
             } catch (com.google.ar.core.exceptions.NotTrackingException |
